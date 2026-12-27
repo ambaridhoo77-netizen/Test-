@@ -619,6 +619,33 @@ local function autoDetect(remote, method, args)
 	end
 end
 
+-- tombol Skip / Retry / Leave dikenali sendiri saat kamu menekannya sekali
+local function remember(remote, method, args)
+	local text = remote.Name
+	for i = 1, args.n do
+		if type(args[i]) == "string" then text = text .. " " .. args[i] end
+	end
+	text = text:lower():gsub("[%s_%-]", "")
+	local function has(...)
+		for _, w in ipairs({ ... }) do
+			if text:find(w, 1, true) then return true end
+		end
+	end
+	local key = has("retry", "replay", "restart", "playagain") and "Restart"
+		or has("leave", "tolobby", "returnlobby") and "Leave"
+		or has("skip", "votestart", "startgame", "startmatch", "startwave") and "Start"
+	if not key or data.actions[key] then return end
+	local types, cmds = {}, {}
+	for i = 1, args.n do
+		types[i] = typeof(args[i])
+		if type(args[i]) == "string" and isCommand(args[i]) then cmds[tostring(i)] = args[i] end
+	end
+	data.actions[key] = { path = pathOf(remote), n = args.n, types = types, cmds = cmds,
+		call = packCall(remote, method, args, false) }
+	save()
+	log(key .. " sudah dikenali")
+end
+
 local function onCall(remote, method, args)
 	if not alive then return end
 	if noise then noise[noiseKey(remote, args)] = true; return end
@@ -633,6 +660,7 @@ local function onCall(remote, method, args)
 		end
 		return
 	end
+	remember(remote, method, args)
 	if recording then
 		local kind = classify(pathOf(remote), args)
 		if kind then
