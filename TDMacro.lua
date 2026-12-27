@@ -325,24 +325,32 @@ local function isTaken(m)
 	return false
 end
 
--- pantau model baru di sekitar posisi
-local function watchSpawn(pos, idx)
-	local found
-	local conn = workspace.DescendantAdded:Connect(function(m)
-		if found or not m:IsA("Model") or Players:GetPlayerFromCharacter(m) then return end
-		task.delay(0.15, function()
-			if found or not m.Parent or isTaken(m) then return end
-			if flat(m:GetPivot().Position, pos) <= CONFIG.PlaceRadius then
-				found = m
-				towers[idx] = { model = m, pos = pos, folder = m.Parent }
+-- pantau model baru di sekitar posisi (panggilan terbaru diprioritaskan)
+local watchers = {}
+local spawnConn = workspace.DescendantAdded:Connect(function(m)
+	if #watchers == 0 or not m:IsA("Model") or Players:GetPlayerFromCharacter(m) then return end
+	task.delay(0.15, function()
+		if not m.Parent or isTaken(m) then return end
+		local p = m:GetPivot().Position
+		for i = #watchers, 1, -1 do
+			local w = watchers[i]
+			if not w.found and flat(p, w.pos) <= CONFIG.PlaceRadius then
+				w.found = m
+				towers[w.idx] = { model = m, pos = w.pos, folder = m.Parent }
+				return
 			end
-		end)
+		end
 	end)
+end)
+local function watchSpawn(pos, idx)
+	local w = { pos = pos, idx = idx }
+	table.insert(watchers, w)
 	return function(timeout)
 		local t0 = os.clock()
-		while not found and os.clock() - t0 < timeout do task.wait(0.1) end
-		conn:Disconnect()
-		return found
+		while not w.found and os.clock() - t0 < timeout do task.wait(0.1) end
+		local i = table.find(watchers, w)
+		if i then table.remove(watchers, i) end
+		return w.found
 	end
 end
 
@@ -532,10 +540,13 @@ local function record(kind, remote, method, args)
 		table.insert(m.steps, act)
 		task.spawn(function()
 			local model = wait(6)
-			act.confirmed = model ~= nil
-			act.unit = model and model.Name or nil
-			log(("PLACE #%d %s @ (%.1f, %.1f, %.1f)%s"):format(act.tower, act.unit or "?",
-				pos.X, pos.Y, pos.Z, model and "" or " - unit tidak terdeteksi"))
+			if not model then
+				local i = table.find(m.steps, act)
+				if i then table.remove(m.steps, i) end
+			else
+				act.confirmed, act.unit = true, model.Name
+				log(("PLACE #%d %s @ (%.1f, %.1f, %.1f)"):format(act.tower, act.unit, pos.X, pos.Y, pos.Z))
+			end
 			save()
 		end)
 	else
@@ -570,6 +581,44 @@ local function record(kind, remote, method, args)
 	end
 end
 
+local function autoDetect(remote, method, args)
+	local list = { table.unpack(args, 1, args.n) }
+	if findPos(list) then return record("Place", remote, method, args) end
+	local function hasTower(v, depth)
+		if findRef(v) then return true end
+		if type(v) == "table" and depth < 4 then
+			for _, x in pairs(v) do
+				if hasTower(x, depth + 1) then return true end
+			end
+		end
+		return false
+	end
+	for i = 1, args.n do
+		if hasTower(args[i], 0) then
+			local m = data.macros[data.set.macro]
+			record("Upgrade", remote, method, args)
+			local act = m.steps[#m.steps]
+			task.delay(1.5, function()
+				-- unit hilang setelah dipanggil berarti dijual
+				if act.tower and not towerModel(act.tower) then
+					act.kind = "Sell"
+					log("SELL #" .. act.tower)
+					save()
+				end
+			end)
+			return
+		end
+	end
+	-- start / skip wave
+	local text = remote.Name:lower()
+	for i = 1, args.n do
+		if type(args[i]) == "string" then text = text .. " " .. args[i]:lower() end
+	end
+	if text:find("skip") or text:find("start") or text:find("ready") then
+		record("Start", remote, method, args)
+	end
+end
+
 local function onCall(remote, method, args)
 	if not alive then return end
 	if noise then noise[noiseKey(remote, args)] = true; return end
@@ -586,7 +635,11 @@ local function onCall(remote, method, args)
 	end
 	if recording then
 		local kind = classify(pathOf(remote), args)
-		if kind then record(kind, remote, method, args) end
+		if kind then
+			record(kind, remote, method, args)
+		else
+			autoDetect(remote, method, args)
+		end
 	end
 end
 
@@ -775,9 +828,9 @@ end)
 local recToggle
 recToggle = tMacro:Toggle("Record", false, function(v)
 	if v then
-		if playing or learning or not (data.actions.Place) then
+		if playing or learning or noise then
 			recToggle:Set(false, true)
-			return log("Ajari Place dulu, dan pastikan tidak sedang play")
+			return log("Matikan Play / Ajari dulu")
 		end
 		towers, recStart, recording = {}, os.clock(), true
 		useMacro("default")
@@ -947,6 +1000,7 @@ G.TDM_Kill = function()
 	stopPlay()
 	clearMarkers()
 	G.TDM_OnCall = nil
+	spawnConn:Disconnect()
 	win:Destroy()
 end
 win:OnClose(function()
